@@ -48,4 +48,4 @@ scalping-ai serve
 scalping-ai journal-stats
 ```
 
-Lihat panduan instalasi MT5 lengkap di [mt5/MT5_SETUP_GUIDE.md](mt5/MT5_SETUP_GUIDE.md).
+Lihat panduan instalasi MT5 lengkap di [mt5/MT5_SETUP_GUIDE.md](mt5/MT5_SETUP_GUIDE.md) dan **panduan pemakaian 100% dari HP (Telegram Bot + Mobile Dashboard + VPS Windows/Docker)** di [deploy/HP_VPS_GUIDE.md](deploy/HP_VPS_GUIDE.md).

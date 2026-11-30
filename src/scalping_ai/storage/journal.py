@@ -233,3 +233,34 @@ class TradeJournal:
             avg_latency_ms=round(float(sig_row["avg_lat"] or 0.0), 2),
             top_block_reasons={str(r["reason"]): int(r["cnt"]) for r in block_rows},
         )
+
+    def get_recent_signals(self, limit: int = 10) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 100))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp_utc, broker_profile, canonical_symbol, timeframe,
+                       action, confidence, regime, spread_pips, lot_size,
+                       sl_price, tp_price, reason, latency_ms
+                FROM signals
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_recent_trades(self, limit: int = 10) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 100))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp_utc, broker_profile, canonical_symbol, broker_symbol,
+                       net_pnl, exit_reason
+                FROM trades
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

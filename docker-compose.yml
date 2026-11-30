@@ -1,0 +1,22 @@
+services:
+  scalping-ai:
+    build: .
+    container_name: scalping-ai-bridge
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - SCALPING_BRIDGE_HOST=0.0.0.0
+      - SCALPING_BRIDGE_PORT=8765
+      - SCALPING_DATA_DIR=/app/data
+      - SCALPING_MODELS_DIR=/app/models
+      - SCALPING_REPORTS_DIR=/app/reports
+      - SCALPING_JOURNAL_DB=/app/data/trading_journal.db
+    ports:
+      # Bind to 127.0.0.1 by default (use Tailscale/Cloudflare Tunnel or reverse proxy for mobile access)
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./reports:/app/reports

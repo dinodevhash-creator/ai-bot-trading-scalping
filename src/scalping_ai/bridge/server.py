@@ -1,18 +1,25 @@
-"""FastAPI AI Signal & Risk Server for Exness & Headway MetaTrader 5 Expert Advisors."""
+"""FastAPI AI Signal, Mobile Dashboard, Telegram Controller & Risk Server for Exness & Headway MT5."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import httpx
 import pandas as pd
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi.responses import HTMLResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from scalping_ai.bridge.dashboard import MOBILE_DASHBOARD_HTML
 from scalping_ai.brokers.calendar import EconomicCalendarSync
 from scalping_ai.brokers.news_filter import SessionAndNewsGuard
 from scalping_ai.brokers.profile import BrokerAdapter
@@ -26,6 +33,7 @@ from scalping_ai.features.engineering import build_scalping_features
 from scalping_ai.features.regime import detect_market_regime
 from scalping_ai.models.registry import ModelArtifact, load_model_artifact, model_artifact_path
 from scalping_ai.notifications.telegram import TelegramNotifier
+from scalping_ai.notifications.telegram_bot import TelegramCommandController
 from scalping_ai.risk.correlation import ActivePosition
 from scalping_ai.risk.manager import RiskManager
 from scalping_ai.storage.journal import TradeJournal
@@ -95,6 +103,10 @@ class TradeClosedReport(BaseModel):
     exit_reason: str = "CLOSED"
 
 
+class RiskUpdateRequest(BaseModel):
+    risk_per_trade_pct: float = Field(..., ge=0.10, le=2.00)
+
+
 _ALERT_BLOCK_PREFIXES = (
     "max_daily_loss",
     "max_total_drawdown",
@@ -104,13 +116,14 @@ _ALERT_BLOCK_PREFIXES = (
 
 
 class BridgeState:
-    """Holds cached broker adapters, news calendar, risk managers, journal, notifier, and ML models."""
+    """Holds cached broker adapters, news calendar, risk managers, journal, notifier, mobile state, and ML models."""
 
     def __init__(self, settings: RuntimeSettings, config_dir: Path | None = None) -> None:
         self.settings = settings
         self.config_dir = config_dir
         self.instruments = load_instruments(config_dir)
         self.strategy_cfg = load_strategy_config(config_dir)
+        self.paused: bool = False
         self.calendar = EconomicCalendarSync(
             cache_path=settings.scalping_data_dir / "news_calendar.json",
             feed_url=settings.scalping_news_feed_url,
@@ -126,6 +139,35 @@ class BridgeState:
         self._guards: dict[str, SessionAndNewsGuard] = {}
         self._risk_managers: dict[str, RiskManager] = {}
         self._models: dict[tuple[str, str, str], ModelArtifact] = {}
+
+    def set_paused(self, paused: bool, source: str = "api") -> None:
+        self.paused = paused
+        logger.warning("Trading state changed -> paused={} (source={})", paused, source)
+
+    def set_risk_per_trade_pct(self, new_pct: float) -> None:
+        clamped = round(max(0.10, min(2.00, new_pct)), 3)
+        self.strategy_cfg.risk.risk_per_trade_pct = clamped
+        for rm in self._risk_managers.values():
+            rm.cfg.risk_per_trade_pct = clamped
+        logger.info("Updated risk_per_trade_pct -> {:.2f}%", clamped)
+
+    def get_status_snapshot(self) -> dict[str, Any]:
+        available_models = (
+            sorted(p.name for p in self.settings.scalping_models_dir.glob("*.joblib"))
+            if self.settings.scalping_models_dir.exists()
+            else []
+        )
+        cached_news = len(self.calendar.get_events(allow_remote_refresh=False))
+        return {
+            "status": "ok",
+            "paused": self.paused,
+            "default_broker_profile": self.settings.scalping_broker_profile,
+            "risk_per_trade_pct": self.strategy_cfg.risk.risk_per_trade_pct,
+            "available_models": available_models,
+            "telegram_enabled": self.notifier.enabled,
+            "cached_high_impact_news": cached_news,
+            "server_time_utc": datetime.now(UTC).isoformat(),
+        }
 
     def get_broker_stack(
         self, profile_name: str, equity_seed: float = 1000.0
@@ -204,16 +246,34 @@ def _candles_to_df(candles: list[CandleBar], point: float, fallback_spread: floa
 def create_app(
     settings: RuntimeSettings | None = None,
     config_dir: Path | None = None,
+    enable_telegram_polling: bool = True,
 ) -> FastAPI:
     runtime = settings or RuntimeSettings()
     state = BridgeState(settings=runtime, config_dir=config_dir)
+    tg_controller = TelegramCommandController(state)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        poll_task: asyncio.Task[None] | None = None
+        if enable_telegram_polling and tg_controller.enabled:
+            poll_task = asyncio.create_task(tg_controller.run_forever())
+        try:
+            yield
+        finally:
+            if poll_task is not None:
+                tg_controller.stop()
+                poll_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await poll_task
 
     app = FastAPI(
         title="Scalping AI MT5 Bridge (Exness & Headway)",
-        version="0.2.0",
-        description="Low-latency Hybrid ML Signal, Correlation Guard, News HMR & Journal Server for Exness and Headway MT5.",
+        version="0.3.0",
+        description="Low-latency Hybrid ML Signal, Mobile Control Dashboard, Telegram Bot & Risk Server.",
+        lifespan=lifespan,
     )
     app.state.bridge_state = state
+    app.state.telegram_controller = tg_controller
 
     def verify_bearer(authorization: str | None = Header(default=None)) -> None:
         expected = f"Bearer {runtime.scalping_bridge_token}"
@@ -224,24 +284,57 @@ def create_app(
             )
 
     @app.get("/health")
-    def health() -> dict:
-        available_models = (
-            sorted(p.name for p in runtime.scalping_models_dir.glob("*.joblib"))
-            if runtime.scalping_models_dir.exists()
-            else []
-        )
-        cached_news = len(state.calendar.get_events(allow_remote_refresh=False))
+    def health() -> dict[str, Any]:
+        return state.get_status_snapshot()
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def mobile_dashboard() -> HTMLResponse:
+        return HTMLResponse(content=MOBILE_DASHBOARD_HTML)
+
+    @app.get("/api/dashboard/state", dependencies=[Depends(verify_bearer)])
+    def dashboard_state() -> dict[str, Any]:
+        upcoming = state.calendar.get_upcoming_events(horizon_hours=24)
         return {
-            "status": "ok",
-            "default_broker_profile": runtime.scalping_broker_profile,
-            "available_models": available_models,
-            "telegram_enabled": state.notifier.enabled,
-            "cached_high_impact_news": cached_news,
-            "server_time_utc": datetime.now(UTC).isoformat(),
+            "status": state.get_status_snapshot(),
+            "stats": state.journal.get_performance_summary().to_dict(),
+            "recent_signals": state.journal.get_recent_signals(limit=10),
+            "recent_trades": state.journal.get_recent_trades(limit=10),
+            "upcoming_news": [
+                {
+                    "timestamp_utc": e.timestamp_utc.isoformat(),
+                    "currency": e.currency,
+                    "impact": e.impact,
+                    "title": e.title,
+                }
+                for e in upcoming
+            ],
         }
 
+    @app.post("/api/control/pause", dependencies=[Depends(verify_bearer)])
+    def control_pause() -> dict[str, Any]:
+        state.set_paused(True, source="mobile_dashboard")
+        return {"paused": True}
+
+    @app.post("/api/control/resume", dependencies=[Depends(verify_bearer)])
+    def control_resume() -> dict[str, Any]:
+        state.set_paused(False, source="mobile_dashboard")
+        return {"paused": False}
+
+    @app.post("/api/control/risk", dependencies=[Depends(verify_bearer)])
+    def control_risk(req: RiskUpdateRequest) -> dict[str, Any]:
+        state.set_risk_per_trade_pct(req.risk_per_trade_pct)
+        return {"risk_per_trade_pct": state.strategy_cfg.risk.risk_per_trade_pct}
+
+    @app.post("/api/news/sync", dependencies=[Depends(verify_bearer)])
+    def control_sync_news() -> dict[str, Any]:
+        try:
+            events = state.calendar.sync_from_web()
+        except (httpx.HTTPError, ValueError, TypeError, OSError) as exc:
+            raise HTTPException(status_code=502, detail=f"News sync failed: {exc}") from exc
+        return {"synced_events": len(events)}
+
     @app.get("/news/upcoming", dependencies=[Depends(verify_bearer)])
-    def upcoming_news(hours: int = Query(default=24, ge=1, le=168)) -> dict:
+    def upcoming_news(hours: int = Query(default=24, ge=1, le=168)) -> dict[str, Any]:
         events = state.calendar.get_upcoming_events(horizon_hours=hours)
         return {
             "horizon_hours": hours,
@@ -261,7 +354,7 @@ def create_app(
     def journal_stats(
         broker_profile: str | None = Query(default=None),
         symbol: str | None = Query(default=None),
-    ) -> dict:
+    ) -> dict[str, Any]:
         summary = state.journal.get_performance_summary(
             broker_profile=broker_profile,
             symbol=symbol,
@@ -279,13 +372,58 @@ def create_app(
         except (FileNotFoundError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        live_spread = max(req.ask - req.bid, 0.0)
+        spread_pips = live_spread / inst.pip_size if inst.pip_size > 0 else 0.0
+
+        # Mobile emergency pause guard (returns HOLD immediately without stopping MT5 trailing)
+        if state.paused:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            state.journal.record_signal(
+                broker_profile=profile_name,
+                canonical_symbol=canon_symbol,
+                broker_symbol=req.broker_symbol,
+                timeframe=req.timeframe.upper(),
+                action="HOLD",
+                confidence=0.0,
+                prob_buy=0.0,
+                prob_sell=0.0,
+                prob_flat=1.0,
+                regime="PAUSED",
+                spread_pips=round(spread_pips, 3),
+                lot_size=0.0,
+                sl_price=0.0,
+                tp_price=0.0,
+                reason="paused_by_user_mobile",
+                latency_ms=round(elapsed, 2),
+            )
+            return PredictResponse(
+                action="HOLD",
+                canonical_symbol=canon_symbol,
+                broker_symbol=req.broker_symbol,
+                broker_profile=profile_name,
+                timeframe=req.timeframe.upper(),
+                confidence=0.0,
+                prob_buy=0.0,
+                prob_sell=0.0,
+                prob_flat=1.0,
+                regime="PAUSED",
+                lot_size=0.0,
+                risk_multiplier=1.0,
+                sl_price=0.0,
+                tp_price=0.0,
+                sl_points=0,
+                tp_points=0,
+                breakeven_trigger_points=0,
+                trailing_distance_points=0,
+                reason="paused_by_user_mobile",
+                latency_ms=round(elapsed, 2),
+            )
+
         try:
             artifact = state.get_model(canon_symbol, req.timeframe, profile_name)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        live_spread = max(req.ask - req.bid, 0.0)
-        spread_pips = live_spread / inst.pip_size if inst.pip_size > 0 else 0.0
         df = _candles_to_df(req.candles, point=inst.point, fallback_spread=live_spread)
 
         feat_df = build_scalping_features(
@@ -400,7 +538,6 @@ def create_app(
 
         elapsed = (time.perf_counter() - t0) * 1000.0
 
-        # Persist every evaluated signal into SQLite journal
         state.journal.record_signal(
             broker_profile=profile_name,
             canonical_symbol=canon_symbol,
@@ -420,7 +557,6 @@ def create_app(
             latency_ms=round(elapsed, 2),
         )
 
-        # Dispatch Telegram alerts asynchronously without blocking MT5 response latency
         if state.notifier.enabled:
             if action in {"BUY", "SELL"}:
                 background_tasks.add_task(
@@ -481,7 +617,7 @@ def create_app(
         )
 
     @app.post("/trade/report", dependencies=[Depends(verify_bearer)])
-    def report_trade(rep: TradeClosedReport, background_tasks: BackgroundTasks) -> dict:
+    def report_trade(rep: TradeClosedReport, background_tasks: BackgroundTasks) -> dict[str, Any]:
         profile_name = rep.broker_profile or runtime.scalping_broker_profile
         adapter, _, risk_mgr = state.get_broker_stack(profile_name)
         canon_symbol = adapter.to_canonical_symbol(rep.broker_symbol)
