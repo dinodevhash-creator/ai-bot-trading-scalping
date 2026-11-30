@@ -38,12 +38,25 @@ Seluruh bot AI, Telegram Controller, dan Mobile Web Dashboard cukup di-deploy se
 
 ---
 
-## Langkah 3: Deploy ke Cloud Langsung dari Browser HP (5 Menit)
+## Langkah 3: Jalankan di Cloud Langsung dari HP (TANPA Visa / Mastercard!)
 
-### Opsi 1: Render.com (Paling Mudah — Ada Blueprint `render.yaml`)
-1. Buka **https://dashboard.render.com** di browser HP → login dengan **GitHub**.
-2. Ketuk **New + → Blueprint** → pilih repository **`dinodevhash-creator/ai-bot-trading-scalping`**.
-3. Render otomatis membaca `render.yaml`! Isi Environment Variables berikut:
+### Opsi 0 (Paling Mudah — 100% Gratis, 0% Visa/Mastercard, Pakai GitHub Anda Sendiri!)
+Tidak perlu daftar Render/Railway sama sekali — bot berjalan otomatis tiap 5 menit di server **GitHub Actions** (100% gratis selamanya di repo public Anda!):
+1. Buka repo Anda di browser HP: **https://github.com/dinodevhash-creator/ai-bot-trading-scalping**
+2. Ketuk **Settings → Secrets and variables → Actions**:
+   - Di tab **Secrets**, ketuk **New repository secret** dan tambahkan:
+     - `TELEGRAM_BOT_TOKEN` *(token dari `@BotFather`)*
+     - `TELEGRAM_CHAT_ID` *(angka ID dari `@userinfobot`)*
+     - `TWELVEDATA_API_KEY` *(opsional, gratis dari twelvedata.com untuk XAUUSD/EURUSD; `BTCUSD` jalan tanpa key!)*
+   - Di tab **Variables**, ketuk **New repository variable** dan tambahkan:
+     - `ENABLE_CLOUD_SIGNALS` = `true`
+     - *(Opsional)* `CLOUD_SYMBOLS` = `BTCUSD,XAUUSD,EURUSD`
+     - *(Opsional)* `SCALPING_BROKER_PROFILE` = `exness_raw` (atau `headway_pro` / `headway_cent`)
+     - *(Opsional)* `CLOUD_SIGNAL_EQUITY_USD` = `1000` (sesuai saldo akun Anda)
+3. Ketuk tab **Actions → Free Telegram Scalping Signals (No Credit Card) → Run workflow** (centang *heartbeat* untuk tes pertama) → dalam ~30 detik pesan langsung masuk ke **Telegram HP** Anda! Setelah itu bot otomatis scan tiap 5 menit 24 jam penuh tanpa Visa/Mastercard!
+
+### Opsi 1: Render.com Free Web Service (Tanpa Blueprint, Tanpa Kartu)
+> **Catatan**: Menu *Blueprint* di Render sering meminta kartu Visa/Mastercard. Agar **tidak diminta kartu**, gunakan menu **New + → Web Service** (pilih plan **Free**), pilih repo `dinodevhash-creator/ai-bot-trading-scalping`, runtime **Docker**, lalu masukkan Environment Variables secara manual di tab **Environment**:
    - `SCALPING_BROKER_PROFILE`: `exness_raw` (atau `headway_pro` / `headway_cent`)
    - `CLOUD_EXECUTION_MODE`: `metaapi` *(untuk auto-trade)* atau `signal_only` *(untuk sinyal Telegram gratis)*
    - `CLOUD_SYMBOLS`: mis. `XAUUSD,EURUSD,BTCUSD`

@@ -483,6 +483,80 @@ def compare_brokers(
     console.print(table)
 
 
+@app.command("scan-once")
+def scan_once(
+    symbols: str | None = typer.Option(None, help="Comma-separated symbols, e.g. BTCUSD,XAUUSD,EURUSD"),
+    timeframe: str | None = typer.Option(None, help="M1 or M5"),
+    broker_profile: str | None = typer.Option(None, help="exness_raw | headway_pro | headway_cent ..."),
+    equity: float | None = typer.Option(None, help="Reference account equity for lot sizing"),
+    send_heartbeat: bool = typer.Option(False, help="Send Telegram heartbeat even when all symbols HOLD"),
+) -> None:
+    """Run one cloud signal scan cycle (ideal for 100% free GitHub Actions cron with zero credit card)."""
+    import asyncio
+
+    from scalping_ai.bridge.server import BridgeState
+    from scalping_ai.cloud.runner import CloudScalpingWorker
+
+    settings = RuntimeSettings()
+    settings.cloud_execution_mode = "signal_only"
+    settings.cloud_auto_train_if_missing = True
+    if symbols:
+        settings.cloud_symbols = symbols
+    if timeframe:
+        settings.cloud_timeframe = timeframe.upper()
+    if broker_profile:
+        settings.scalping_broker_profile = broker_profile
+    if equity is not None and equity > 0:
+        settings.cloud_signal_equity_usd = equity
+
+    state = BridgeState(settings)
+    # Refresh economic calendar cache for Exness/Headway HMR protection
+    state.calendar.get_events(allow_remote_refresh=True)
+    worker = CloudScalpingWorker(state)
+
+    async def _run_all() -> list[dict]:
+        results = []
+        for sym in worker.symbols:
+            try:
+                res = await worker.process_symbol_once(sym)
+            except (httpx.HTTPError, ValueError, KeyError, OSError) as exc:
+                res = {"symbol": sym, "action": "ERROR", "reason": str(exc)}
+            results.append(res)
+        return results
+
+    results = asyncio.run(_run_all())
+
+    table = Table(title=f"Cloud Signal Scan ({settings.scalping_broker_profile} | {settings.cloud_timeframe})")
+    table.add_column("Symbol", style="cyan")
+    table.add_column("Action", style="bold")
+    table.add_column("Confidence")
+    table.add_column("Lot")
+    table.add_column("SL / TP")
+    table.add_column("Status / Reason")
+
+    fired = 0
+    for r in results:
+        act = str(r.get("action") or r.get("status", "SKIP"))
+        if act in {"BUY", "SELL"}:
+            fired += 1
+        conf = f"{float(r['confidence']) * 100:.1f}%" if "confidence" in r else "-"
+        lot = f"{float(r['lot_size']):.2f}" if r.get("lot_size") else "-"
+        sl_tp = f"{r['sl_price']} / {r['tp_price']}" if r.get("sl_price") else "-"
+        reason = str(r.get("reason") or r.get("status", ""))
+        table.add_row(str(r.get("symbol", "")), act, conf, lot, sl_tp, reason)
+    console.print(table)
+
+    if send_heartbeat and fired == 0 and state.notifier.enabled:
+        summary_lines = [
+            f"• <b>{r.get('symbol')}</b>: <code>{r.get('action') or r.get('status')}</code> ({r.get('reason') or r.get('status')})"
+            for r in results
+        ]
+        state.notifier.send_message(
+            f"💓 <b>Scalping AI Scan Selesai ({settings.cloud_timeframe})</b>\n"
+            + "\n".join(summary_lines)
+        )
+
+
 @app.command()
 def serve(
     host: str | None = typer.Option(None, help="Host interface to bind"),

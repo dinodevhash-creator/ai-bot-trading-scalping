@@ -1,0 +1,66 @@
+name: Free Telegram Scalping Signals (No Credit Card)
+
+on:
+  schedule:
+    # Runs every 5 minutes (matches M5 candle close) — 100% free on public GitHub repos!
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      send_heartbeat:
+        description: "Kirim pesan tes ke Telegram walaupun belum ada sinyal BUY/SELL?"
+        type: boolean
+        default: true
+
+concurrency:
+  group: scalping-signal-scan
+  cancel-in-progress: false
+
+jobs:
+  scan-signals:
+    if: ${{ vars.ENABLE_CLOUD_SIGNALS == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Restore trained models cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            models/*.joblib
+            models/*.json
+          key: scalping-models-${{ vars.SCALPING_BROKER_PROFILE || 'exness_raw' }}-${{ vars.CLOUD_TIMEFRAME || 'M5' }}-${{ hashFiles('configs/scalping_strategy.yaml') }}
+
+      - name: Install dependencies
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e .
+
+      - name: Run Scalping AI Signal Scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          SCALPING_BROKER_PROFILE: ${{ vars.SCALPING_BROKER_PROFILE || 'exness_raw' }}
+          CLOUD_SYMBOLS: ${{ vars.CLOUD_SYMBOLS || 'BTCUSD,XAUUSD,EURUSD' }}
+          CLOUD_TIMEFRAME: ${{ vars.CLOUD_TIMEFRAME || 'M5' }}
+          CLOUD_SIGNAL_EQUITY_USD: ${{ vars.CLOUD_SIGNAL_EQUITY_USD || '1000' }}
+        run: |
+          if [ -z "${TELEGRAM_BOT_TOKEN}" ] || [ -z "${TELEGRAM_CHAT_ID}" ]; then
+            echo "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID belum diset di GitHub Secrets. Skip scan."
+            exit 0
+          fi
+          HEARTBEAT_FLAG=""
+          if [ "${{ github.event.inputs.send_heartbeat }}" = "true" ]; then
+            HEARTBEAT_FLAG="--send-heartbeat"
+          fi
+          .venv/bin/scalping-ai scan-once ${HEARTBEAT_FLAG}
