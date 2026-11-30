@@ -1,0 +1,65 @@
+# Exness MT5 — Standard Account Profile (Zero commission, 'm' symbol suffix)
+broker: exness
+account_type: standard
+platform: mt5
+account_currency: USD
+contract_multiplier: 1.0
+stop_level_points: 0
+margin_call_pct: 60.0
+stop_out_pct: 0.0
+max_leverage: 2000
+swap_free_extended: true
+
+hmr_protection:
+  enabled: true
+  news_before_minutes: 15
+  news_after_minutes: 5
+  friday_close_blackout_utc_hour: 20
+  monday_open_blackout_utc_minutes: 30
+  daily_rollover_blackout_utc: [21, 22]
+
+symbol_map:
+  XAUUSD: XAUUSDm
+  EURUSD: EURUSDm
+  GBPUSD: GBPUSDm
+  USDJPY: USDJPYm
+  BTCUSD: BTCUSDm
+  US30: US30m
+  NAS100: USTECm
+
+costs:
+  XAUUSD:
+    typical_spread_pips: 1.6
+    max_allowed_spread_pips: 2.6
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.30
+  EURUSD:
+    typical_spread_pips: 0.9
+    max_allowed_spread_pips: 1.5
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.20
+  GBPUSD:
+    typical_spread_pips: 1.1
+    max_allowed_spread_pips: 1.8
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.25
+  USDJPY:
+    typical_spread_pips: 1.0
+    max_allowed_spread_pips: 1.6
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.20
+  BTCUSD:
+    typical_spread_pips: 18.0
+    max_allowed_spread_pips: 35.0
+    commission_round_turn_usd: 0.0
+    slippage_pips: 3.0
+  US30:
+    typical_spread_pips: 2.4
+    max_allowed_spread_pips: 4.5
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.6
+  NAS100:
+    typical_spread_pips: 1.8
+    max_allowed_spread_pips: 3.2
+    commission_round_turn_usd: 0.0
+    slippage_pips: 0.5

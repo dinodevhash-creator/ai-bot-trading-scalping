@@ -1,0 +1,68 @@
+# Exness MT5 — Raw Spread Account Profile (Recommended for XAUUSD & Forex M1/M5 Scalping)
+broker: exness
+account_type: raw_spread
+platform: mt5
+account_currency: USD
+contract_multiplier: 1.0        # 1.0 for standard accounts (0.01 for cent accounts)
+stop_level_points: 0            # Exness MT5 allows tight SL/TP (0 stop level)
+margin_call_pct: 30.0
+stop_out_pct: 0.0
+max_leverage: 2000
+swap_free_extended: true
+
+# Exness Higher Margin Requirements (HMR) protection around high-impact news & weekend rollover
+hmr_protection:
+  enabled: true
+  news_before_minutes: 15
+  news_after_minutes: 5
+  friday_close_blackout_utc_hour: 20
+  monday_open_blackout_utc_minutes: 30
+  daily_rollover_blackout_utc: [21, 22]
+
+# MT5 Symbol Mapping (adjust suffix if your Exness server uses 'm' or no suffix)
+symbol_map:
+  XAUUSD: XAUUSD
+  EURUSD: EURUSD
+  GBPUSD: GBPUSD
+  USDJPY: USDJPY
+  BTCUSD: BTCUSD
+  US30: US30
+  NAS100: USTEC
+
+# Typical spreads (in pips) & round-turn commissions (USD per 1.00 standard lot)
+costs:
+  XAUUSD:
+    typical_spread_pips: 0.7
+    max_allowed_spread_pips: 1.8
+    commission_round_turn_usd: 7.0
+    slippage_pips: 0.25
+  EURUSD:
+    typical_spread_pips: 0.1
+    max_allowed_spread_pips: 0.6
+    commission_round_turn_usd: 7.0
+    slippage_pips: 0.15
+  GBPUSD:
+    typical_spread_pips: 0.3
+    max_allowed_spread_pips: 0.9
+    commission_round_turn_usd: 7.0
+    slippage_pips: 0.20
+  USDJPY:
+    typical_spread_pips: 0.2
+    max_allowed_spread_pips: 0.8
+    commission_round_turn_usd: 7.0
+    slippage_pips: 0.15
+  BTCUSD:
+    typical_spread_pips: 14.0
+    max_allowed_spread_pips: 28.0
+    commission_round_turn_usd: 0.0
+    slippage_pips: 2.5
+  US30:
+    typical_spread_pips: 1.5
+    max_allowed_spread_pips: 3.5
+    commission_round_turn_usd: 0.5
+    slippage_pips: 0.5
+  NAS100:
+    typical_spread_pips: 1.2
+    max_allowed_spread_pips: 2.8
+    commission_round_turn_usd: 0.5
+    slippage_pips: 0.4

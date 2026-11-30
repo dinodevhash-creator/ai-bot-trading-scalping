@@ -1,0 +1,85 @@
+# Hybrid ML Scalping Strategy Configuration (M1 / M5)
+# Optimized for precision, strict no-leakage validation, and realistic broker costs.
+
+strategy:
+  name: hybrid_scalp_v1
+  supported_timeframes: ["M1", "M5"]
+  default_timeframe: "M5"
+
+features:
+  ema_fast: 8
+  ema_mid: 21
+  ema_slow: 55
+  ema_trend: 144
+  atr_period: 14
+  rsi_period: 9
+  stoch_period: 14
+  vwap_window: 48
+  vol_zscore_window: 30
+  return_lags: [1, 2, 3, 5, 8, 13]
+  min_history_bars: 160
+
+regime:
+  adx_period: 14
+  trend_adx_threshold: 22.0
+  chop_adx_threshold: 14.0
+  vol_spike_zscore: 3.2
+  min_atr_percentile: 0.15
+  allow_ranging_mean_reversion: true
+  block_vol_spike_entries: true
+  block_dead_session: true
+
+labeling:
+  # Cost-aware Triple-Barrier Method (Lopez de Prado)
+  tp_atr_multiplier: 1.65
+  sl_atr_multiplier: 1.05
+  max_holding_bars: 18
+  include_broker_costs_in_label: true
+  min_net_rr_ratio: 1.15
+
+model:
+  # Purged Walk-Forward Time-Series Cross Validation
+  n_splits: 5
+  embargo_bars: 24
+  lgbm_weight: 0.55
+  xgb_weight: 0.45
+  probability_threshold: 0.54
+  min_prob_edge_over_opposite: 0.14
+  calibrate_probabilities: true
+  random_state: 42
+  lgbm_params:
+    n_estimators: 350
+    learning_rate: 0.03
+    num_leaves: 23
+    max_depth: 5
+    min_child_samples: 45
+    subsample: 0.8
+    colsample_bytree: 0.75
+    reg_alpha: 1.0
+    reg_lambda: 2.0
+    class_weight: balanced
+  xgb_params:
+    n_estimators: 350
+    learning_rate: 0.03
+    max_depth: 4
+    min_child_weight: 20
+    subsample: 0.8
+    colsample_bytree: 0.75
+    reg_alpha: 1.0
+    reg_lambda: 2.0
+
+risk:
+  risk_per_trade_pct: 0.50
+  max_daily_loss_pct: 2.50
+  max_total_drawdown_pct: 8.00
+  max_open_positions_total: 3
+  max_open_positions_per_symbol: 1
+  max_consecutive_losses: 4
+  cooldown_bars_after_loss_streak: 12
+  breakeven_trigger_r: 0.90
+  breakeven_lock_r: 0.10
+  trailing_start_r: 1.20
+  trailing_atr_multiplier: 0.85
+  max_slippage_pips: 1.0
+  enforce_session_filter: true
+  enforce_news_hmr_filter: true

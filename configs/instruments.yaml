@@ -1,0 +1,128 @@
+# Instrument Specifications for Multi-Asset Scalping (Exness & Headway MT5)
+# pip_size defines 1 standard pip in price units; point defines 1 MT5 point (minimum tick).
+
+instruments:
+  XAUUSD:
+    asset_class: metal
+    digits: 2
+    point: 0.01
+    pip_size: 0.10
+    contract_size: 100.0
+    min_lot: 0.01
+    max_lot: 200.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 10.0
+    max_spread_pips_scalp: 2.5
+    max_spread_to_atr_ratio: 0.25
+    active_sessions_utc:
+      - [7, 16]   # London + Overlap
+      - [12, 20]  # New York
+    is_24_7: false
+
+  EURUSD:
+    asset_class: forex
+    digits: 5
+    point: 0.00001
+    pip_size: 0.0001
+    contract_size: 100000.0
+    min_lot: 0.01
+    max_lot: 200.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 10.0
+    max_spread_pips_scalp: 1.2
+    max_spread_to_atr_ratio: 0.22
+    active_sessions_utc:
+      - [7, 16]
+      - [12, 19]
+    is_24_7: false
+
+  GBPUSD:
+    asset_class: forex
+    digits: 5
+    point: 0.00001
+    pip_size: 0.0001
+    contract_size: 100000.0
+    min_lot: 0.01
+    max_lot: 200.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 10.0
+    max_spread_pips_scalp: 1.5
+    max_spread_to_atr_ratio: 0.22
+    active_sessions_utc:
+      - [7, 16]
+      - [12, 19]
+    is_24_7: false
+
+  USDJPY:
+    asset_class: forex
+    digits: 3
+    point: 0.001
+    pip_size: 0.01
+    contract_size: 100000.0
+    min_lot: 0.01
+    max_lot: 200.0
+    lot_step: 0.01
+    quote_currency: JPY
+    # Approximated dynamically from price in RiskManager when quote_currency != USD
+    pip_value_per_std_lot_usd: 6.7
+    max_spread_pips_scalp: 1.4
+    max_spread_to_atr_ratio: 0.22
+    active_sessions_utc:
+      - [0, 8]    # Tokyo
+      - [7, 16]   # London
+      - [12, 19]  # New York
+    is_24_7: false
+
+  BTCUSD:
+    asset_class: crypto
+    digits: 2
+    point: 0.01
+    pip_size: 1.0
+    contract_size: 1.0
+    min_lot: 0.01
+    max_lot: 50.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 1.0
+    max_spread_pips_scalp: 35.0
+    max_spread_to_atr_ratio: 0.30
+    active_sessions_utc:
+      - [0, 24]
+    is_24_7: true
+
+  US30:
+    asset_class: index
+    digits: 1
+    point: 0.1
+    pip_size: 1.0
+    contract_size: 1.0
+    min_lot: 0.01
+    max_lot: 100.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 1.0
+    max_spread_pips_scalp: 4.5
+    max_spread_to_atr_ratio: 0.25
+    active_sessions_utc:
+      - [13, 21]  # US Cash & Pre-market
+    is_24_7: false
+
+  NAS100:
+    asset_class: index
+    digits: 1
+    point: 0.1
+    pip_size: 1.0
+    contract_size: 1.0
+    min_lot: 0.01
+    max_lot: 100.0
+    lot_step: 0.01
+    quote_currency: USD
+    pip_value_per_std_lot_usd: 1.0
+    max_spread_pips_scalp: 3.0
+    max_spread_to_atr_ratio: 0.25
+    active_sessions_utc:
+      - [13, 21]
+    is_24_7: false
