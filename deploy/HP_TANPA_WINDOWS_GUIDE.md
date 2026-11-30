@@ -51,6 +51,12 @@ Seluruh bot AI, Telegram Controller, dan Mobile Web Dashboard cukup di-deploy se
    - `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID`
    - Isi `METAAPI_TOKEN`, `METAAPI_ACCOUNT_ID`, `METAAPI_REGION` (jika Mode A) **atau** `TWELVEDATA_API_KEY` (jika Mode B).
 4. Ketuk **Apply / Deploy**. Tunggu 2–4 menit sampai status **Live**!
+5. **Agar Render Free Tier Tidak Tidur (Gratis, 1 Menit dari HP)**:
+   - Render Free Tier otomatis *sleep* jika tidak ada traffic selama 15 menit.
+   - Buka **https://cron-job.org** (atau **https://uptimerobot.com**) gratis di browser HP → buat monitor baru yang mengakses URL `https://<nama-app-render-anda>.onrender.com/health` setiap **10 menit**.
+   - Dengan begitu bot sinyal + Telegram controller tetap bangun 24 jam penuh tanpa biaya!
+
+> **Hemat Kuota TwelveData Free (800 req/hari)**: Secara default `render.yaml` sudah diset `CLOUD_POLL_INTERVAL_SECONDS=300` (tiap 5 menit, pas penutupan candle M5) dan otomatis melewati jam pasar tutup/weekend, sehingga 3 pair (`BTCUSD,XAUUSD,EURUSD`) hanya memakai ~300 req/hari (jauh di bawah batas 800/hari!).
 
 ### Opsi 2: Railway.app (Stabil 24/7, Tidak Sleep)
 1. Buka **https://railway.app** di browser HP → login dengan **GitHub**.
