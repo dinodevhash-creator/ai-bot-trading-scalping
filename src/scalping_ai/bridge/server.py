@@ -163,6 +163,9 @@ class BridgeState:
             "paused": self.paused,
             "default_broker_profile": self.settings.scalping_broker_profile,
             "risk_per_trade_pct": self.strategy_cfg.risk.risk_per_trade_pct,
+            "cloud_execution_mode": self.settings.cloud_execution_mode,
+            "cloud_symbols": self.settings.get_cloud_symbol_list(),
+            "cloud_dry_run": self.settings.cloud_dry_run,
             "available_models": available_models,
             "telegram_enabled": self.notifier.enabled,
             "cached_high_impact_news": cached_news,
@@ -247,33 +250,41 @@ def create_app(
     settings: RuntimeSettings | None = None,
     config_dir: Path | None = None,
     enable_telegram_polling: bool = True,
+    enable_cloud_worker: bool = True,
 ) -> FastAPI:
+    from scalping_ai.cloud.runner import CloudScalpingWorker
+
     runtime = settings or RuntimeSettings()
     state = BridgeState(settings=runtime, config_dir=config_dir)
     tg_controller = TelegramCommandController(state)
+    cloud_worker = CloudScalpingWorker(state)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        poll_task: asyncio.Task[None] | None = None
+        tasks: list[asyncio.Task[None]] = []
         if enable_telegram_polling and tg_controller.enabled:
-            poll_task = asyncio.create_task(tg_controller.run_forever())
+            tasks.append(asyncio.create_task(tg_controller.run_forever()))
+        if enable_cloud_worker and cloud_worker.enabled:
+            tasks.append(asyncio.create_task(cloud_worker.run_forever()))
         try:
             yield
         finally:
-            if poll_task is not None:
-                tg_controller.stop()
-                poll_task.cancel()
+            tg_controller.stop()
+            cloud_worker.stop()
+            for task in tasks:
+                task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await poll_task
+                    await task
 
     app = FastAPI(
         title="Scalping AI MT5 Bridge (Exness & Headway)",
-        version="0.3.0",
-        description="Low-latency Hybrid ML Signal, Mobile Control Dashboard, Telegram Bot & Risk Server.",
+        version="0.4.0",
+        description="Windows-Free Cloud Trading, Mobile Control Dashboard, Telegram Bot & MT5 Bridge Server.",
         lifespan=lifespan,
     )
     app.state.bridge_state = state
     app.state.telegram_controller = tg_controller
+    app.state.cloud_worker = cloud_worker
 
     def verify_bearer(authorization: str | None = Header(default=None)) -> None:
         expected = f"Bearer {runtime.scalping_bridge_token}"

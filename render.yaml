@@ -1,0 +1,34 @@
+# Render.com Blueprint — Deploy 100% dari browser HP (tanpa Windows / laptop!)
+services:
+  - type: web
+    name: scalping-ai-cloud
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SCALPING_BROKER_PROFILE
+        value: exness_raw
+      - key: SCALPING_BRIDGE_TOKEN
+        generateValue: true
+      - key: CLOUD_EXECUTION_MODE
+        value: signal_only
+      - key: CLOUD_SYMBOLS
+        value: BTCUSD,XAUUSD,EURUSD
+      - key: CLOUD_TIMEFRAME
+        value: M5
+      - key: CLOUD_DRY_RUN
+        value: "true"
+      - key: CLOUD_AUTO_TRAIN_IF_MISSING
+        value: "true"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: METAAPI_TOKEN
+        sync: false
+      - key: METAAPI_ACCOUNT_ID
+        sync: false
+      - key: METAAPI_REGION
+        value: new-york
+      - key: TWELVEDATA_API_KEY
+        sync: false

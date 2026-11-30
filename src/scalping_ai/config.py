@@ -181,12 +181,33 @@ class RuntimeSettings(BaseSettings):
     scalping_news_cache_ttl_minutes: int = 60
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+
+    # Windows-Free Cloud Trading Mode: "off" | "signal_only" | "metaapi"
+    cloud_execution_mode: str = "off"
+    cloud_symbols: str = "XAUUSD,EURUSD,BTCUSD"
+    cloud_timeframe: str = "M5"
+    cloud_poll_interval_seconds: int = 20
+    cloud_dry_run: bool = True
+    cloud_signal_equity_usd: float = 1000.0
+    cloud_auto_train_if_missing: bool = False
+
+    # MetaApi Cloud MT5 (for 100% Windows-free auto-trading on Exness & Headway)
+    metaapi_token: str = ""
+    metaapi_account_id: str = ""
+    metaapi_region: str = "new-york"
+
+    # Free market data key for signal_only FX/Gold/Indices (BTCUSD uses free public Binance)
+    twelvedata_api_key: str = ""
+
     scalping_data_dir: Path = Field(default_factory=lambda: get_project_root() / "data")
     scalping_models_dir: Path = Field(default_factory=lambda: get_project_root() / "models")
     scalping_reports_dir: Path = Field(default_factory=lambda: get_project_root() / "reports")
     scalping_journal_db: Path = Field(
         default_factory=lambda: get_project_root() / "data" / "trading_journal.db"
     )
+
+    def get_cloud_symbol_list(self) -> list[str]:
+        return [s.strip().upper() for s in self.cloud_symbols.split(",") if s.strip()]
 
 
 def load_instruments(config_dir: Path | None = None) -> dict[str, InstrumentSpec]:
