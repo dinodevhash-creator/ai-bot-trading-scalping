@@ -49,6 +49,20 @@ def test_parsers_for_metaapi_binance_and_twelvedata():
     assert len(df_bin) == 1
     assert df_bin["close"].iloc[0] == 92080.0
 
+    kraken_raw = {
+        "error": [],
+        "result": {
+            "XXBTZUSD": [
+                [1772629200, "92000.0", "92120.0", "91940.0", "92090.0", "92040.0", "12.4", 45],
+                [1772629500, "92090.0", "92150.0", "92010.0", "92110.0", "92080.0", "5.1", 18],
+            ],
+            "last": 1772629200,
+        },
+    }
+    df_krak = FreeMarketFeedClient.parse_kraken_ohlc(kraken_raw, spread_price=10.0)
+    assert len(df_krak) == 1  # Drops rightmost forming bar
+    assert df_krak["close"].iloc[0] == 92090.0
+
     td_raw = {
         "status": "ok",
         "values": [

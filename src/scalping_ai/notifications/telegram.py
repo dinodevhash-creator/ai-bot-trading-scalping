@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 from loguru import logger
 
@@ -13,11 +15,13 @@ class TelegramNotifier:
         self,
         bot_token: str = "",
         chat_id: str = "",
-        timeout_seconds: float = 4.0,
+        timeout_seconds: float = 15.0,
+        max_retries: int = 3,
     ) -> None:
         self.bot_token = bot_token.strip()
         self.chat_id = chat_id.strip()
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max(1, max_retries)
 
     @property
     def enabled(self) -> bool:
@@ -33,14 +37,23 @@ class TelegramNotifier:
             "parse_mode": parse_mode,
             "disable_web_page_preview": True,
         }
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(url, json=payload)
-                resp.raise_for_status()
-            return True
-        except (httpx.HTTPError, OSError) as exc:
-            logger.warning("Telegram alert dispatch failed: {}", exc)
-            return False
+        timeout = httpx.Timeout(connect=10.0, read=self.timeout_seconds, write=10.0, pool=5.0)
+        transport = httpx.HTTPTransport(local_address="0.0.0.0")
+        last_exc: Exception | None = None
+
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                with httpx.Client(timeout=timeout, transport=transport) as client:
+                    resp = client.post(url, json=payload)
+                    resp.raise_for_status()
+                return True
+            except (httpx.HTTPError, OSError) as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    time.sleep(1.5 * attempt)
+
+        logger.warning("Telegram alert dispatch failed after {} attempts: {}", self.max_retries, last_exc)
+        return False
 
     def notify_signal(
         self,
