@@ -9,9 +9,13 @@ __pycache__/
 # Secrets (NEVER commit!)
 .env
 
-# Generated datasets, models & backtest reports
+# Generated datasets, caches, journal DBs, models & backtest reports
 data/*.parquet
 data/*.csv
+data/*.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
 models/*.joblib
 models/*.json
 reports/*.json

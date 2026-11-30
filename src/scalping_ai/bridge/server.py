@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Literal
 
 import pandas as pd
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from scalping_ai.brokers.calendar import EconomicCalendarSync
 from scalping_ai.brokers.news_filter import SessionAndNewsGuard
 from scalping_ai.brokers.profile import BrokerAdapter
 from scalping_ai.config import (
@@ -24,7 +25,10 @@ from scalping_ai.config import (
 from scalping_ai.features.engineering import build_scalping_features
 from scalping_ai.features.regime import detect_market_regime
 from scalping_ai.models.registry import ModelArtifact, load_model_artifact, model_artifact_path
+from scalping_ai.notifications.telegram import TelegramNotifier
+from scalping_ai.risk.correlation import ActivePosition
 from scalping_ai.risk.manager import RiskManager
+from scalping_ai.storage.journal import TradeJournal
 
 
 class CandleBar(BaseModel):
@@ -35,6 +39,11 @@ class CandleBar(BaseModel):
     close: float
     volume: float = 1.0
     spread_points: float | None = None
+
+
+class OpenPositionInfo(BaseModel):
+    symbol: str
+    direction: Literal[-1, 1]
 
 
 class PredictRequest(BaseModel):
@@ -49,6 +58,10 @@ class PredictRequest(BaseModel):
     equity: float = Field(..., gt=0)
     open_positions_total: int = Field(default=0, ge=0)
     open_positions_symbol: int = Field(default=0, ge=0)
+    open_positions: list[OpenPositionInfo] = Field(
+        default_factory=list,
+        description="Optional active positions list for live portfolio correlation exposure checks.",
+    )
     candles: list[CandleBar] = Field(..., min_length=160)
 
 
@@ -64,6 +77,7 @@ class PredictResponse(BaseModel):
     prob_flat: float
     regime: str
     lot_size: float
+    risk_multiplier: float
     sl_price: float
     tp_price: float
     sl_points: int
@@ -81,14 +95,33 @@ class TradeClosedReport(BaseModel):
     exit_reason: str = "CLOSED"
 
 
+_ALERT_BLOCK_PREFIXES = (
+    "max_daily_loss",
+    "max_total_drawdown",
+    "correlation_exposure_limit",
+    "high_impact_news_hmr",
+)
+
+
 class BridgeState:
-    """Holds cached broker adapters, per-broker risk managers, and loaded ML model artifacts."""
+    """Holds cached broker adapters, news calendar, risk managers, journal, notifier, and ML models."""
 
     def __init__(self, settings: RuntimeSettings, config_dir: Path | None = None) -> None:
         self.settings = settings
         self.config_dir = config_dir
         self.instruments = load_instruments(config_dir)
         self.strategy_cfg = load_strategy_config(config_dir)
+        self.calendar = EconomicCalendarSync(
+            cache_path=settings.scalping_data_dir / "news_calendar.json",
+            feed_url=settings.scalping_news_feed_url,
+            custom_events_path=settings.scalping_data_dir / "custom_news_events.json",
+            ttl_minutes=settings.scalping_news_cache_ttl_minutes,
+        )
+        self.journal = TradeJournal(settings.scalping_journal_db)
+        self.notifier = TelegramNotifier(
+            bot_token=settings.telegram_bot_token,
+            chat_id=settings.telegram_chat_id,
+        )
         self._adapters: dict[str, BrokerAdapter] = {}
         self._guards: dict[str, SessionAndNewsGuard] = {}
         self._risk_managers: dict[str, RiskManager] = {}
@@ -97,10 +130,11 @@ class BridgeState:
     def get_broker_stack(
         self, profile_name: str, equity_seed: float = 1000.0
     ) -> tuple[BrokerAdapter, SessionAndNewsGuard, RiskManager]:
+        events = self.calendar.get_events(allow_remote_refresh=False)
         if profile_name not in self._adapters:
             prof = load_broker_profile(profile_name, self.config_dir)
             adapter = BrokerAdapter(prof, self.instruments)
-            guard = SessionAndNewsGuard(prof)
+            guard = SessionAndNewsGuard(prof, news_events=events)
             rm = RiskManager(
                 cfg=self.strategy_cfg.risk,
                 broker=adapter,
@@ -110,6 +144,9 @@ class BridgeState:
             self._adapters[profile_name] = adapter
             self._guards[profile_name] = guard
             self._risk_managers[profile_name] = rm
+        else:
+            self._guards[profile_name].news_events = events
+
         return (
             self._adapters[profile_name],
             self._guards[profile_name],
@@ -127,7 +164,6 @@ class BridgeState:
             self._models[key] = art
             return art
 
-        # Fallback: find any trained model for the same symbol & timeframe
         pattern = f"{symbol.upper()}_{timeframe.upper()}_*.joblib"
         candidates = sorted(self.settings.scalping_models_dir.glob(pattern))
         if candidates:
@@ -174,8 +210,8 @@ def create_app(
 
     app = FastAPI(
         title="Scalping AI MT5 Bridge (Exness & Headway)",
-        version="0.1.0",
-        description="Low-latency Hybrid ML Signal & Risk Gate Server for Exness and Headway MT5.",
+        version="0.2.0",
+        description="Low-latency Hybrid ML Signal, Correlation Guard, News HMR & Journal Server for Exness and Headway MT5.",
     )
     app.state.bridge_state = state
 
@@ -194,15 +230,46 @@ def create_app(
             if runtime.scalping_models_dir.exists()
             else []
         )
+        cached_news = len(state.calendar.get_events(allow_remote_refresh=False))
         return {
             "status": "ok",
             "default_broker_profile": runtime.scalping_broker_profile,
             "available_models": available_models,
+            "telegram_enabled": state.notifier.enabled,
+            "cached_high_impact_news": cached_news,
             "server_time_utc": datetime.now(UTC).isoformat(),
         }
 
+    @app.get("/news/upcoming", dependencies=[Depends(verify_bearer)])
+    def upcoming_news(hours: int = Query(default=24, ge=1, le=168)) -> dict:
+        events = state.calendar.get_upcoming_events(horizon_hours=hours)
+        return {
+            "horizon_hours": hours,
+            "count": len(events),
+            "events": [
+                {
+                    "timestamp_utc": e.timestamp_utc.isoformat(),
+                    "currency": e.currency,
+                    "impact": e.impact,
+                    "title": e.title,
+                }
+                for e in events
+            ],
+        }
+
+    @app.get("/journal/stats", dependencies=[Depends(verify_bearer)])
+    def journal_stats(
+        broker_profile: str | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+    ) -> dict:
+        summary = state.journal.get_performance_summary(
+            broker_profile=broker_profile,
+            symbol=symbol,
+        )
+        return summary.to_dict()
+
     @app.post("/predict", response_model=PredictResponse, dependencies=[Depends(verify_bearer)])
-    def predict(req: PredictRequest) -> PredictResponse:
+    def predict(req: PredictRequest, background_tasks: BackgroundTasks) -> PredictResponse:
         t0 = time.perf_counter()
         profile_name = req.broker_profile or runtime.scalping_broker_profile
         try:
@@ -218,6 +285,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         live_spread = max(req.ask - req.bid, 0.0)
+        spread_pips = live_spread / inst.pip_size if inst.pip_size > 0 else 0.0
         df = _candles_to_df(req.candles, point=inst.point, fallback_spread=live_spread)
 
         feat_df = build_scalping_features(
@@ -233,8 +301,10 @@ def create_app(
         last_regime_ok = bool(regime_df["regime_tradeable"].iloc[-1])
         last_atr = float(feat_df["__atr__"].iloc[-1])
 
-        if last_feat[artifact.feature_names].isna().any(axis=None):
+        missing_cols = [c for c in artifact.feature_names if c not in last_feat.columns]
+        if missing_cols or last_feat[artifact.feature_names].isna().any(axis=None):
             elapsed = (time.perf_counter() - t0) * 1000.0
+            reason = f"missing_features:{missing_cols}" if missing_cols else "insufficient_warmup_features"
             return PredictResponse(
                 action="HOLD",
                 canonical_symbol=canon_symbol,
@@ -247,13 +317,14 @@ def create_app(
                 prob_flat=1.0,
                 regime=last_regime,
                 lot_size=0.0,
+                risk_multiplier=1.0,
                 sl_price=0.0,
                 tp_price=0.0,
                 sl_points=0,
                 tp_points=0,
                 breakeven_trigger_points=0,
                 trailing_distance_points=0,
-                reason="insufficient_warmup_features",
+                reason=reason,
                 latency_ms=round(elapsed, 2),
             )
 
@@ -270,6 +341,7 @@ def create_app(
         action: Literal["BUY", "SELL", "HOLD"] = "HOLD"
         reason = "no_high_confidence_signal"
         lots = 0.0
+        risk_mult = 1.0
         sl_price = 0.0
         tp_price = 0.0
         sl_points = 0
@@ -278,6 +350,9 @@ def create_app(
         trail_points = 0
 
         if raw_sig != 0:
+            active_pos_list = [
+                ActivePosition(symbol=p.symbol, direction=p.direction) for p in req.open_positions
+            ]
             check = risk_mgr.evaluate_entry(
                 symbol=canon_symbol,
                 ts=now_ts,
@@ -290,11 +365,14 @@ def create_app(
                 regime_tradeable=last_regime_ok,
                 open_positions_total=req.open_positions_total,
                 open_positions_symbol=req.open_positions_symbol,
+                candidate_direction=raw_sig,
+                active_positions=active_pos_list,
             )
             if check.approved:
                 action = "BUY" if raw_sig == 1 else "SELL"
                 reason = "approved"
                 lots = check.lot_size
+                risk_mult = check.risk_multiplier
                 entry_ref = req.ask if raw_sig == 1 else req.bid
                 sl_price = round(
                     entry_ref - check.sl_distance_price
@@ -321,8 +399,53 @@ def create_app(
                 reason = check.reason
 
         elapsed = (time.perf_counter() - t0) * 1000.0
+
+        # Persist every evaluated signal into SQLite journal
+        state.journal.record_signal(
+            broker_profile=profile_name,
+            canonical_symbol=canon_symbol,
+            broker_symbol=req.broker_symbol,
+            timeframe=req.timeframe.upper(),
+            action=action,
+            confidence=round(conf, 4),
+            prob_buy=round(p_buy, 4),
+            prob_sell=round(p_sell, 4),
+            prob_flat=round(p_flat, 4),
+            regime=last_regime,
+            spread_pips=round(spread_pips, 3),
+            lot_size=lots,
+            sl_price=sl_price,
+            tp_price=tp_price,
+            reason=reason,
+            latency_ms=round(elapsed, 2),
+        )
+
+        # Dispatch Telegram alerts asynchronously without blocking MT5 response latency
+        if state.notifier.enabled:
+            if action in {"BUY", "SELL"}:
+                background_tasks.add_task(
+                    state.notifier.notify_signal,
+                    action,
+                    canon_symbol,
+                    profile_name,
+                    req.timeframe.upper(),
+                    conf,
+                    last_regime,
+                    lots,
+                    sl_price,
+                    tp_price,
+                    elapsed,
+                )
+            elif reason.startswith(_ALERT_BLOCK_PREFIXES):
+                background_tasks.add_task(
+                    state.notifier.notify_risk_alert,
+                    profile_name,
+                    canon_symbol,
+                    reason,
+                )
+
         logger.info(
-            "MT5 Bridge | profile={} sym={}({}) tf={} action={} conf={:.3f} reg={} reason={} lat={:.1f}ms",
+            "MT5 Bridge | profile={} sym={}({}) tf={} action={} conf={:.3f} reg={} rmult={:.2f} reason={} lat={:.1f}ms",
             profile_name,
             canon_symbol,
             req.broker_symbol,
@@ -330,6 +453,7 @@ def create_app(
             action,
             conf,
             last_regime,
+            risk_mult,
             reason,
             elapsed,
         )
@@ -345,6 +469,7 @@ def create_app(
             prob_flat=round(p_flat, 4),
             regime=last_regime,
             lot_size=lots,
+            risk_multiplier=round(risk_mult, 3),
             sl_price=sl_price,
             tp_price=tp_price,
             sl_points=sl_points,
@@ -356,14 +481,35 @@ def create_app(
         )
 
     @app.post("/trade/report", dependencies=[Depends(verify_bearer)])
-    def report_trade(rep: TradeClosedReport) -> dict:
+    def report_trade(rep: TradeClosedReport, background_tasks: BackgroundTasks) -> dict:
         profile_name = rep.broker_profile or runtime.scalping_broker_profile
-        _, _, risk_mgr = state.get_broker_stack(profile_name)
+        adapter, _, risk_mgr = state.get_broker_stack(profile_name)
+        canon_symbol = adapter.to_canonical_symbol(rep.broker_symbol)
         risk_mgr.on_trade_closed(rep.net_pnl)
+
+        state.journal.record_trade(
+            broker_profile=profile_name,
+            canonical_symbol=canon_symbol,
+            broker_symbol=rep.broker_symbol,
+            net_pnl=rep.net_pnl,
+            exit_reason=rep.exit_reason,
+        )
+        if state.notifier.enabled:
+            background_tasks.add_task(
+                state.notifier.notify_trade_closed,
+                canon_symbol,
+                profile_name,
+                rep.net_pnl,
+                rep.exit_reason,
+                risk_mgr.state.consecutive_losses,
+            )
+
         return {
             "status": "recorded",
             "broker_profile": profile_name,
+            "canonical_symbol": canon_symbol,
             "consecutive_losses": risk_mgr.state.consecutive_losses,
+            "consecutive_wins": risk_mgr.state.consecutive_wins,
             "cooldown_bars_remaining": risk_mgr.state.cooldown_bars_remaining,
         }
 

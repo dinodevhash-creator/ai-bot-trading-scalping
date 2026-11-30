@@ -1,16 +1,18 @@
-"""Unified CLI (`scalping-ai`) for environment verification, training, backtesting, broker comparison, and MT5 bridge serving."""
+"""Unified CLI (`scalping-ai`) for environment verification, tuning, training, news sync, journal analytics, backtesting, broker comparison, and MT5 bridge serving."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+import httpx
 import typer
 import uvicorn
 from rich.console import Console
 from rich.table import Table
 
 from scalping_ai.backtest.engine import ScalpingBacktester
+from scalping_ai.brokers.calendar import EconomicCalendarSync
 from scalping_ai.brokers.news_filter import SessionAndNewsGuard
 from scalping_ai.brokers.profile import BrokerAdapter
 from scalping_ai.config import (
@@ -31,6 +33,8 @@ from scalping_ai.models.registry import (
     model_artifact_path,
     save_model_artifact,
 )
+from scalping_ai.models.tuner import tune_hybrid_ensemble
+from scalping_ai.storage.journal import TradeJournal
 
 app = typer.Typer(
     name="scalping-ai",
@@ -40,9 +44,19 @@ app = typer.Typer(
 console = Console()
 
 
+def _load_cached_news(settings: RuntimeSettings):
+    cal = EconomicCalendarSync(
+        cache_path=settings.scalping_data_dir / "news_calendar.json",
+        feed_url=settings.scalping_news_feed_url,
+        custom_events_path=settings.scalping_data_dir / "custom_news_events.json",
+        ttl_minutes=settings.scalping_news_cache_ttl_minutes,
+    )
+    return cal.get_events(allow_remote_refresh=False)
+
+
 @app.command()
 def doctor() -> None:
-    """Verify Python ML libraries, Exness & Headway broker configs, and workspace directories."""
+    """Verify Python ML libraries, Exness & Headway broker configs, news cache, and directories."""
     import lightgbm
     import numpy
     import optuna
@@ -53,18 +67,80 @@ def doctor() -> None:
     settings = RuntimeSettings()
     instruments = load_instruments()
     profiles = list_broker_profiles()
+    cached_news = len(_load_cached_news(settings))
 
     table = Table(title="Scalping AI Environment Health Check (Exness & Headway)")
     table.add_column("Component", style="cyan")
     table.add_column("Status / Details", style="green")
 
-    table.add_row("ML Stack", f"LightGBM {lightgbm.__version__} | XGBoost {xgboost.__version__} | scikit-learn {sklearn.__version__}")
-    table.add_row("Data & Tuning", f"NumPy {numpy.__version__} | Pandas {pandas.__version__} | Optuna {optuna.__version__}")
+    table.add_row(
+        "ML Stack",
+        f"LightGBM {lightgbm.__version__} | XGBoost {xgboost.__version__} | scikit-learn {sklearn.__version__}",
+    )
+    table.add_row(
+        "Data & Tuning",
+        f"NumPy {numpy.__version__} | Pandas {pandas.__version__} | Optuna {optuna.__version__}",
+    )
     table.add_row("Broker Profiles", ", ".join(profiles))
     table.add_row("Supported Instruments", ", ".join(sorted(instruments.keys())))
-    table.add_row("Data Directory", str(settings.scalping_data_dir))
+    table.add_row("Cached High-Impact News", f"{cached_news} events")
+    table.add_row("Telegram Alerts", "ENABLED" if (settings.telegram_bot_token and settings.telegram_chat_id) else "disabled (set TELEGRAM_* in .env)")
+    table.add_row("Journal DB", str(settings.scalping_journal_db))
     table.add_row("Models Directory", str(settings.scalping_models_dir))
-    table.add_row("Reports Directory", str(settings.scalping_reports_dir))
+    console.print(table)
+
+
+@app.command("sync-news")
+def sync_news(
+    horizon_hours: int = typer.Option(72, help="Show upcoming high-impact events within N hours"),
+) -> None:
+    """Fetch weekly High-Impact economic calendar (ForexFactory JSON) for Exness/Headway HMR protection."""
+    settings = RuntimeSettings()
+    cal = EconomicCalendarSync(
+        cache_path=settings.scalping_data_dir / "news_calendar.json",
+        feed_url=settings.scalping_news_feed_url,
+        custom_events_path=settings.scalping_data_dir / "custom_news_events.json",
+        ttl_minutes=settings.scalping_news_cache_ttl_minutes,
+    )
+    try:
+        events = cal.sync_from_web()
+        console.print(f"[green]Synced {len(events)} high-impact events -> {cal.cache_path}[/green]")
+    except (httpx.HTTPError, ValueError, TypeError, OSError) as exc:
+        console.print(f"[yellow]Remote sync unavailable ({exc}); reading local cache instead.[/yellow]")
+        events = cal.load_cache()
+
+    upcoming = cal.get_upcoming_events(horizon_hours=horizon_hours)
+    table = Table(title=f"Upcoming High-Impact News ({len(upcoming)} in next {horizon_hours}h)")
+    table.add_column("UTC Time", style="cyan")
+    table.add_column("CCY", style="bold yellow")
+    table.add_column("Event Title")
+    for ev in upcoming[:20]:
+        table.add_row(ev.timestamp_utc.strftime("%Y-%m-%d %H:%M UTC"), ev.currency, ev.title)
+    console.print(table)
+
+
+@app.command("journal-stats")
+def journal_stats(
+    broker_profile: str | None = typer.Option(None, help="Filter by broker profile"),
+    symbol: str | None = typer.Option(None, help="Filter by canonical symbol"),
+) -> None:
+    """Display live signal & trade performance metrics from the SQLite trading journal."""
+    settings = RuntimeSettings()
+    journal = TradeJournal(settings.scalping_journal_db)
+    s = journal.get_performance_summary(broker_profile=broker_profile, symbol=symbol)
+
+    table = Table(title="Live SQLite Trading Journal Analytics")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="bold green")
+    table.add_row("Signals Evaluated", str(s.total_signals_evaluated))
+    table.add_row("Approved Entries", str(s.approved_entries))
+    table.add_row("Risk/Regime/HMR Blocks", str(s.blocked_signals))
+    table.add_row("Closed Trades (W/L)", f"{s.total_closed_trades} ({s.wins}W / {s.losses}L)")
+    table.add_row("Live Win Rate", f"{s.win_rate_pct:.2f}%")
+    table.add_row("Live Profit Factor", f"{s.profit_factor:.3f}")
+    table.add_row("Live Net PnL", f"{s.net_pnl:+.2f}")
+    table.add_row("Avg Inference Latency", f"{s.avg_latency_ms:.2f} ms")
+    table.add_row("Top Block Reasons", json.dumps(s.top_block_reasons))
     console.print(table)
 
 
@@ -101,6 +177,82 @@ def init_sample_data(
 
 
 @app.command()
+def tune(
+    symbol: str = typer.Option("XAUUSD"),
+    timeframe: str = typer.Option("M5"),
+    broker_profile: str = typer.Option("exness_raw"),
+    trials: int = typer.Option(20, help="Number of Optuna optimization trials"),
+    train_ratio: float = typer.Option(0.75, help="Training split ratio (OOS untouched)"),
+    data_path: Path | None = typer.Option(None),
+    save_best_model: bool = typer.Option(True, help="Fit & save tuned model artifact immediately"),
+) -> None:
+    """Auto-tune LightGBM/XGBoost hyperparameters & signal thresholds with Optuna Purged Walk-Forward CV."""
+    settings = RuntimeSettings()
+    sym = symbol.upper()
+    tf = timeframe.upper()
+
+    instruments = load_instruments()
+    strat_cfg = load_strategy_config()
+    profile = load_broker_profile(broker_profile)
+    adapter = BrokerAdapter(profile, instruments)
+    inst = adapter.get_instrument(sym)
+
+    src_path = data_path or (settings.scalping_data_dir / f"{sym}_{tf}.parquet")
+    df = load_market_data(src_path, instrument=inst)
+    train_df = df.iloc[: int(len(df) * train_ratio)]
+
+    cost_spec = adapter.get_cost_spec(sym)
+    feat_df = build_scalping_features(
+        train_df,
+        cfg=strat_cfg.features,
+        instrument=inst,
+        default_spread_price=cost_spec.typical_spread_pips * inst.pip_size,
+    )
+    labels = generate_triple_barrier_labels(
+        df=train_df,
+        atr=feat_df["__atr__"],
+        cfg=strat_cfg.labeling,
+        broker=adapter,
+        symbol=sym,
+    )
+    feature_cols = get_feature_columns(feat_df)
+
+    console.print(
+        f"[cyan]Running Optuna Auto-Tuning[/cyan] | {sym} {tf} ({broker_profile}) | "
+        f"trials={trials} | features={len(feature_cols)}"
+    )
+    report_path = settings.scalping_reports_dir / f"tuning_{sym}_{tf}_{broker_profile}.json"
+    tuned_cfg, res = tune_hybrid_ensemble(
+        X_train=feat_df[feature_cols],
+        y_train=labels,
+        base_cfg=strat_cfg.model,
+        symbol=sym,
+        timeframe=tf,
+        broker_profile=broker_profile,
+        n_trials=trials,
+        report_path=report_path,
+    )
+
+    table = Table(title=f"Optuna Auto-Tuning Result — {sym} {tf} ({broker_profile})")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="bold green")
+    table.add_row("Best Objective Score", f"{res.best_score:.4f}")
+    table.add_row("Best OOF Precision", f"{res.best_oof_precision * 100:.2f}%")
+    table.add_row("Best OOF Log-Loss", f"{res.best_oof_log_loss:.4f}")
+    table.add_row("Best OOF Fired Signals", str(res.best_oof_fired_signals))
+    table.add_row("Tuned Threshold / Edge", f"{tuned_cfg.probability_threshold:.3f} / {tuned_cfg.min_prob_edge_over_opposite:.3f}")
+    table.add_row("LGBM / XGB Weight", f"{tuned_cfg.lgbm_weight:.2f} / {tuned_cfg.xgb_weight:.2f}")
+    table.add_row("Tuning Report", str(report_path))
+    console.print(table)
+
+    if save_best_model:
+        ens = HybridScalpingEnsemble(tuned_cfg)
+        ens.fit(feat_df[feature_cols], labels)
+        art_path = save_model_artifact(ens, settings.scalping_models_dir, sym, tf, broker_profile)
+        console.print(f"[bold green]Saved tuned production model -> {art_path}[/bold green]")
+
+
+@app.command()
 def train(
     symbol: str = typer.Option("XAUUSD", help="Canonical symbol, e.g. XAUUSD, EURUSD, BTCUSD, US30"),
     timeframe: str = typer.Option("M5", help="Timeframe: M1 or M5"),
@@ -108,7 +260,7 @@ def train(
     data_path: Path | None = typer.Option(None, help="Optional path to MT5 CSV or Parquet file"),
     train_ratio: float = typer.Option(0.75, help="Fraction of data used for training (rest held out for OOS backtest)"),
 ) -> None:
-    """Train Hybrid LightGBM + XGBoost scalping ensemble with Purged Walk-Forward CV."""
+    """Train Hybrid LightGBM + XGBoost scalping ensemble with MTF Confluence & Purged Walk-Forward CV."""
     settings = RuntimeSettings()
     sym = symbol.upper()
     tf = timeframe.upper()
@@ -161,7 +313,7 @@ def train(
     table.add_column("Metric", style="cyan")
     table.add_column("Value", style="bold green")
     table.add_row("Valid Training Samples", str(summary.n_samples))
-    table.add_row("Features", str(summary.n_features))
+    table.add_row("Features (incl. MTF)", str(summary.n_features))
     table.add_row("Label Distribution", str(summary.class_distribution))
     table.add_row("OOF Log-Loss", f"{summary.oof_log_loss:.4f}")
     table.add_row("OOF Fired Signals", f"{summary.oof_fired_signals} ({summary.oof_signal_coverage * 100:.1f}% coverage)")
@@ -180,7 +332,7 @@ def backtest(
     equity: float = typer.Option(1000.0, help="Initial account equity in account currency"),
     oos_start_ratio: float = typer.Option(0.75, help="Evaluate strictly on out-of-sample slice [oos_start_ratio:]"),
 ) -> None:
-    """Run realistic out-of-sample backtest with exact Exness/Headway spread, slippage & commission."""
+    """Run realistic out-of-sample backtest with exact Exness/Headway spread, slippage, news HMR & commission."""
     settings = RuntimeSettings()
     sym = symbol.upper()
     tf = timeframe.upper()
@@ -189,7 +341,7 @@ def backtest(
     strat_cfg = load_strategy_config()
     profile = load_broker_profile(broker_profile)
     adapter = BrokerAdapter(profile, instruments)
-    guard = SessionAndNewsGuard(profile)
+    guard = SessionAndNewsGuard(profile, news_events=_load_cached_news(settings))
     inst = adapter.get_instrument(sym)
 
     src_path = data_path or (settings.scalping_data_dir / f"{sym}_{tf}.parquet")
@@ -199,7 +351,6 @@ def backtest(
     art_path = model_artifact_path(settings.scalping_models_dir, sym, tf, m_prof)
     artifact = load_model_artifact(art_path)
 
-    # Compute causal features on full data (strictly causal) then slice OOS window for zero warm-up loss
     cost_spec = adapter.get_cost_spec(sym)
     feat_df = build_scalping_features(
         df,
@@ -263,6 +414,7 @@ def compare_brokers(
     instruments = load_instruments()
     strat_cfg = load_strategy_config()
     inst = instruments[sym]
+    cached_news = _load_cached_news(settings)
 
     df = load_market_data(settings.scalping_data_dir / f"{sym}_{tf}.parquet", instrument=inst)
     art = load_model_artifact(
@@ -285,10 +437,9 @@ def compare_brokers(
     for prof_name in list_broker_profiles():
         prof = load_broker_profile(prof_name)
         adapter = BrokerAdapter(prof, instruments)
-        guard = SessionAndNewsGuard(prof)
+        guard = SessionAndNewsGuard(prof, news_events=cached_news)
         cost = adapter.get_cost_spec(sym)
 
-        # Simulate each broker's realistic spread profile on the same underlying market prices
         df_broker = df.copy()
         base_spread_mean = max(float(df["spread"].median()), inst.point)
         target_spread = cost.typical_spread_pips * inst.pip_size

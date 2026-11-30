@@ -87,6 +87,7 @@ def test_end_to_end_train_backtest_and_bridge_api(tmp_path: Path):
         scalping_models_dir=models_dir,
         scalping_data_dir=tmp_path / "data",
         scalping_reports_dir=tmp_path / "reports",
+        scalping_journal_db=tmp_path / "test_journal.db",
     )
     app = create_app(settings)
     client = TestClient(app)

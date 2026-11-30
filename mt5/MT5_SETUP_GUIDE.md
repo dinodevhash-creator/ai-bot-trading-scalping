@@ -50,7 +50,12 @@ Satu server Python (`scalping-ai serve`) dapat melayani **Exness MT5** dan **Hea
   - BTCUSD (2 digit, 1 pip = 100 points): `2800` (28 USD).
   - US30 / NAS100 (1 digit, 1 pip = 10 points): `35` / `28`.
 
-## 4. Checklist Sebelum Mematikan `InpDryRunSignalOnly`
+## 4. Fitur Proteksi & Monitoring Live Lanjutan
+- **Portfolio Correlation Guard**: EA `ScalpingAI_Bridge.mq5` otomatis mengirimkan daftar posisi aktif (`open_positions`) ke server Python, sehingga jika sudah ada 2 posisi dengan eksposur arah USD yang sama (mis. `BUY EURUSD` + `BUY GBPUSD`), sinyal `BUY XAUUSD` atau `SELL USDJPY` akan diblokir otomatis.
+- **Kalender Berita HMR Otomatis**: Jalankan `scalping-ai sync-news` secara rutin (mis. via cron tiap pagi) untuk memperbarui jadwal berita High-Impact di `data/news_calendar.json`.
+- **Notifikasi Telegram & Audit SQLite**: Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env` untuk alert real-time, lalu pantau statistik sinyal & performa live lewat `scalping-ai journal-stats` atau `GET /journal/stats`.
+
+## 5. Checklist Sebelum Mematikan `InpDryRunSignalOnly`
 1. Jalankan minimal 1–2 minggu di **Demo** atau **Headway Cent** dengan `InpDryRunSignalOnly = true` dulu untuk memastikan latency `< 100ms` dan tidak ada mismatch simbol/spread.
 2. Pastikan `SCALPING_BRIDGE_TOKEN` di `.env` sudah diganti dengan token acak panjang.
 3. Baru ubah `InpDryRunSignalOnly = false` dengan risiko awal `0.25% - 0.50%` per trade.

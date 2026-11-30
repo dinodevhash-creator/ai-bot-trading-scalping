@@ -146,6 +146,32 @@ double ExtractJsonDouble(const string json, const string key)
 }
 
 //+------------------------------------------------------------------+
+//| Serialize active positions for Python Correlation Guard          |
+//+------------------------------------------------------------------+
+string BuildOpenPositionsJson()
+{
+   string arr = "[";
+   bool first = true;
+   int total  = PositionsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber) continue;
+
+      string sym = PositionGetString(POSITION_SYMBOL);
+      long   typ = PositionGetInteger(POSITION_TYPE);
+      int    dir = (typ == POSITION_TYPE_BUY) ? 1 : -1;
+
+      if(!first) arr += ",";
+      arr += "{\"symbol\":\"" + sym + "\",\"direction\":" + IntegerToString(dir) + "}";
+      first = false;
+   }
+   arr += "]";
+   return arr;
+}
+
+//+------------------------------------------------------------------+
 //| Build JSON payload for POST /predict                             |
 //+------------------------------------------------------------------+
 string BuildPredictPayload(double bid, double ask, int posTotal, int posSym)
@@ -171,6 +197,7 @@ string BuildPredictPayload(double bid, double ask, int posTotal, int posSym)
    json += "\"equity\":" + DoubleToString(equity, 2) + ",";
    json += "\"open_positions_total\":" + IntegerToString(posTotal) + ",";
    json += "\"open_positions_symbol\":" + IntegerToString(posSym) + ",";
+   json += "\"open_positions\":" + BuildOpenPositionsJson() + ",";
    json += "\"candles\":[";
 
    for(int i = 0; i < copied; i++)

@@ -185,7 +185,17 @@ def build_scalping_features(
     )
 
     out = pd.DataFrame(feats, index=df.index)
-    # Auxiliary non-feature column used downstream by regime/labeling/backtest
+    if cfg.enable_mtf_confluence:
+        from scalping_ai.features.mtf import build_mtf_confluence_features
+
+        mtf_df = build_mtf_confluence_features(
+            df=df,
+            base_ribbon_align=out["ema_ribbon_align"],
+            mtf_rules=cfg.mtf_rules,
+        )
+        out = pd.concat([out, mtf_df], axis=1)
+
+    # Auxiliary non-feature columns used downstream by regime/labeling/backtest
     out["__atr__"] = atr
     out["__spread__"] = spread
     return out

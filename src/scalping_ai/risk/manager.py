@@ -1,4 +1,4 @@
-"""Strict Scalping Risk Engine for Exness & Headway (Dynamic Lot Sizing, DD Circuit Breakers, Cooldown)."""
+"""Strict Scalping Risk Engine for Exness & Headway (Dynamic Risk Scaling, Correlation Guard, Circuit Breakers)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from datetime import date, datetime
 from scalping_ai.brokers.news_filter import SessionAndNewsGuard
 from scalping_ai.brokers.profile import BrokerAdapter
 from scalping_ai.config import RiskConfig
+from scalping_ai.risk.correlation import ActivePosition, CorrelationExposureGuard
 
 
 @dataclass
@@ -17,6 +18,7 @@ class RiskState:
     day_start_equity: float
     current_day: date | None = None
     consecutive_losses: int = 0
+    consecutive_wins: int = 0
     cooldown_bars_remaining: int = 0
     daily_halted: bool = False
     total_dd_halted: bool = False
@@ -34,10 +36,11 @@ class RiskCheckResult:
     lot_size: float = 0.0
     sl_distance_price: float = 0.0
     tp_distance_price: float = 0.0
+    risk_multiplier: float = 1.0
 
 
 class RiskManager:
-    """Enforces account protection, spread/HMR guards, and broker-accurate position sizing."""
+    """Enforces account protection, correlation caps, dynamic equity-curve risk scaling, and lot sizing."""
 
     def __init__(
         self,
@@ -49,6 +52,7 @@ class RiskManager:
         self.cfg = cfg
         self.broker = broker
         self.guard = guard
+        self.correlation_guard = CorrelationExposureGuard(cfg.max_correlated_positions)
         self.state = RiskState(
             peak_equity=initial_equity,
             day_start_equity=initial_equity,
@@ -79,12 +83,30 @@ class RiskManager:
 
     def on_trade_closed(self, net_pnl: float) -> None:
         if net_pnl < 0:
+            self.state.consecutive_wins = 0
             self.state.consecutive_losses += 1
             if self.state.consecutive_losses >= self.cfg.max_consecutive_losses:
                 self.state.cooldown_bars_remaining = self.cfg.cooldown_bars_after_loss_streak
                 self.state.consecutive_losses = 0
         else:
             self.state.consecutive_losses = 0
+            self.state.consecutive_wins += 1
+
+    def compute_dynamic_risk_multiplier(self, equity: float) -> float:
+        """Scale risk down during equity drawdowns and modestly boost on healthy win streaks."""
+        if not self.cfg.enable_dynamic_risk_scaling or self.state.peak_equity <= 0:
+            return 1.0
+
+        dd_pct = max(0.0, ((self.state.peak_equity - equity) / self.state.peak_equity) * 100.0)
+        if dd_pct >= self.cfg.dd_scale_tier2_pct:
+            return self.cfg.dd_scale_tier2_mult
+        if dd_pct >= self.cfg.dd_scale_tier1_pct:
+            return self.cfg.dd_scale_tier1_mult
+
+        if dd_pct < 0.5 and self.state.consecutive_wins >= self.cfg.win_streak_boost_min_wins:
+            return self.cfg.win_streak_boost_mult
+
+        return 1.0
 
     def calculate_lot_size(
         self,
@@ -92,15 +114,17 @@ class RiskManager:
         equity: float,
         price: float,
         sl_distance_price: float,
+        risk_multiplier: float = 1.0,
     ) -> float:
-        """Compute exact broker lot size matching risk_per_trade_pct after commission & Cent scaling."""
+        """Compute exact broker lot size matching scaled risk_per_trade_pct after commission & Cent scaling."""
         inst = self.broker.get_instrument(symbol)
         cost = self.broker.get_cost_spec(symbol)
 
-        if equity <= 0 or sl_distance_price <= 0:
+        if equity <= 0 or sl_distance_price <= 0 or risk_multiplier <= 0:
             return 0.0
 
-        risk_amount = equity * (self.cfg.risk_per_trade_pct / 100.0)
+        effective_risk_pct = self.cfg.risk_per_trade_pct * risk_multiplier
+        risk_amount = equity * (effective_risk_pct / 100.0)
         sl_pips = sl_distance_price / inst.pip_size
         pip_val = inst.pip_value_usd(
             price=price,
@@ -116,9 +140,8 @@ class RiskManager:
         stepped = round(stepped, 4)
 
         if stepped < inst.min_lot:
-            # Allow min_lot only if actual risk stays <= 2x target risk_per_trade_pct
             min_lot_risk_pct = ((inst.min_lot * loss_per_lot) / equity) * 100.0
-            if min_lot_risk_pct <= self.cfg.risk_per_trade_pct * 2.0:
+            if min_lot_risk_pct <= effective_risk_pct * 2.0:
                 return inst.min_lot
             return 0.0
 
@@ -137,6 +160,8 @@ class RiskManager:
         regime_tradeable: bool = True,
         open_positions_total: int | None = None,
         open_positions_symbol: int | None = None,
+        candidate_direction: int | None = None,
+        active_positions: list[ActivePosition] | None = None,
     ) -> RiskCheckResult:
         """Run complete pre-trade risk gate before allowing a scalping entry."""
         self.on_new_bar(ts, equity)
@@ -180,6 +205,27 @@ class RiskManager:
         if pos_sym >= self.cfg.max_open_positions_per_symbol:
             return RiskCheckResult(False, "max_open_positions_symbol_reached")
 
+        # Portfolio correlation & currency directional exposure guard
+        if (
+            self.cfg.enforce_correlation_guard
+            and candidate_direction is not None
+            and active_positions
+        ):
+            normalized_active = [
+                ActivePosition(
+                    symbol=self.broker.to_canonical_symbol(p.symbol),
+                    direction=p.direction,
+                )
+                for p in active_positions
+            ]
+            corr_ok, corr_reason = self.correlation_guard.check_new_position(
+                candidate_symbol=canon,
+                candidate_direction=candidate_direction,
+                open_positions=normalized_active,
+            )
+            if not corr_ok:
+                return RiskCheckResult(False, corr_reason)
+
         # Spread & Spread-to-ATR efficiency filter
         if atr_price <= 0:
             return RiskCheckResult(False, "invalid_atr")
@@ -196,11 +242,13 @@ class RiskManager:
         sl_dist = max(sl_atr_mult * atr_price, min_stop_dist)
         tp_dist = max(tp_atr_mult * atr_price, min_stop_dist * 1.2)
 
+        risk_mult = self.compute_dynamic_risk_multiplier(equity)
         lots = self.calculate_lot_size(
             symbol=canon,
             equity=equity,
             price=price,
             sl_distance_price=sl_dist,
+            risk_multiplier=risk_mult,
         )
         if lots <= 0:
             return RiskCheckResult(False, "insufficient_equity_for_min_lot")
@@ -211,4 +259,5 @@ class RiskManager:
             lot_size=lots,
             sl_distance_price=sl_dist,
             tp_distance_price=tp_dist,
+            risk_multiplier=risk_mult,
         )

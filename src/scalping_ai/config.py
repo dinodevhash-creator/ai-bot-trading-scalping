@@ -93,6 +93,8 @@ class FeatureConfig(BaseModel):
     vol_zscore_window: int = 30
     return_lags: list[int] = Field(default_factory=lambda: [1, 2, 3, 5, 8, 13])
     min_history_bars: int = 160
+    enable_mtf_confluence: bool = True
+    mtf_rules: list[str] = Field(default_factory=lambda: ["15min", "60min"])
 
 
 class RegimeConfig(BaseModel):
@@ -133,6 +135,15 @@ class RiskConfig(BaseModel):
     max_total_drawdown_pct: float = 8.00
     max_open_positions_total: int = 3
     max_open_positions_per_symbol: int = 1
+    max_correlated_positions: int = 2
+    enforce_correlation_guard: bool = True
+    enable_dynamic_risk_scaling: bool = True
+    dd_scale_tier1_pct: float = 2.0
+    dd_scale_tier1_mult: float = 0.75
+    dd_scale_tier2_pct: float = 4.0
+    dd_scale_tier2_mult: float = 0.50
+    win_streak_boost_min_wins: int = 3
+    win_streak_boost_mult: float = 1.15
     max_consecutive_losses: int = 4
     cooldown_bars_after_loss_streak: int = 12
     breakeven_trigger_r: float = 0.90
@@ -145,7 +156,7 @@ class RiskConfig(BaseModel):
 
 
 class StrategyMetaConfig(BaseModel):
-    name: str = "hybrid_scalp_v1"
+    name: str = "hybrid_scalp_v2"
     supported_timeframes: list[str] = Field(default_factory=lambda: ["M1", "M5"])
     default_timeframe: str = "M5"
 
@@ -166,9 +177,16 @@ class RuntimeSettings(BaseSettings):
     scalping_bridge_host: str = "127.0.0.1"
     scalping_bridge_port: int = 8765
     scalping_bridge_token: str = "change_me_to_a_strong_random_token"
+    scalping_news_feed_url: str = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+    scalping_news_cache_ttl_minutes: int = 60
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
     scalping_data_dir: Path = Field(default_factory=lambda: get_project_root() / "data")
     scalping_models_dir: Path = Field(default_factory=lambda: get_project_root() / "models")
     scalping_reports_dir: Path = Field(default_factory=lambda: get_project_root() / "reports")
+    scalping_journal_db: Path = Field(
+        default_factory=lambda: get_project_root() / "data" / "trading_journal.db"
+    )
 
 
 def load_instruments(config_dir: Path | None = None) -> dict[str, InstrumentSpec]:
