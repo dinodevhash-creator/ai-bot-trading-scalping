@@ -1,4 +1,4 @@
-# Render.com Blueprint — Deploy 100% dari browser HP (tanpa Windows / laptop!)
+# Render.com Blueprint — 100% Gratis (Opsi 1: Signal-Only Telegram HP + Mobile Dashboard)
 services:
   - type: web
     name: scalping-ai-cloud
@@ -16,6 +16,11 @@ services:
         value: BTCUSD,XAUUSD,EURUSD
       - key: CLOUD_TIMEFRAME
         value: M5
+      # 300s (5 menit) agar hemat kuota TwelveData Free (800 req/hari) & pas dengan penutupan candle M5
+      - key: CLOUD_POLL_INTERVAL_SECONDS
+        value: "300"
+      - key: CLOUD_SIGNAL_EQUITY_USD
+        value: "1000"
       - key: CLOUD_DRY_RUN
         value: "true"
       - key: CLOUD_AUTO_TRAIN_IF_MISSING
@@ -24,11 +29,13 @@ services:
         sync: false
       - key: TELEGRAM_CHAT_ID
         sync: false
+      # Gratis dari https://twelvedata.com (untuk XAUUSD/EURUSD/Forex/Indeks; BTCUSD jalan tanpa key!)
+      - key: TWELVEDATA_API_KEY
+        sync: false
+      # Opsional: hanya diisi jika suatu saat pindah ke mode metaapi
       - key: METAAPI_TOKEN
         sync: false
       - key: METAAPI_ACCOUNT_ID
         sync: false
       - key: METAAPI_REGION
         value: new-york
-      - key: TWELVEDATA_API_KEY
-        sync: false

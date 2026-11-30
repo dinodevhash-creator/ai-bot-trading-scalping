@@ -134,6 +134,11 @@ class CloudScalpingWorker:
             timeframe=self.timeframe,
             broker_profile=profile_name,
         )
+        # Keep peak memory low on 512 MB free cloud containers (Render/Koyeb)
+        import gc
+
+        del df_train, feat_df, labels, ens
+        gc.collect()
         logger.info("Auto-bootstrapped model saved for {} {}", canonical_symbol, self.timeframe)
         return True
 
@@ -141,7 +146,7 @@ class CloudScalpingWorker:
         """Evaluate one symbol on its latest closed bar and execute or notify Telegram HP."""
         t0 = time.perf_counter()
         profile_name = self.settings.scalping_broker_profile
-        adapter, _, risk_mgr = self.state.get_broker_stack(
+        adapter, guard, risk_mgr = self.state.get_broker_stack(
             profile_name, equity_seed=self.settings.cloud_signal_equity_usd
         )
         inst = adapter.get_instrument(canonical_symbol)
@@ -150,6 +155,20 @@ class CloudScalpingWorker:
 
         if self.state.paused:
             return {"symbol": canonical_symbol, "status": "paused"}
+
+        # In signal_only mode, avoid burning TwelveData free daily quota during weekends or dead sessions
+        if self.mode == "signal_only" and not inst.is_24_7:
+            from datetime import UTC, datetime
+
+            now_utc = datetime.now(UTC)
+            sess_ok, sess_reason = guard.can_trade_timestamp(
+                ts=now_utc,
+                instrument=inst,
+                enforce_session=self.state.strategy_cfg.risk.enforce_session_filter,
+                enforce_hmr=False,
+            )
+            if not sess_ok:
+                return {"symbol": canonical_symbol, "status": f"skipped_{sess_reason}"}
 
         ready = await self.ensure_model_ready(canonical_symbol)
         if not ready:
@@ -331,12 +350,16 @@ class CloudScalpingWorker:
         if not self.enabled:
             return
         logger.info(
-            "CloudScalpingWorker started | mode={} symbols={} tf={} dry_run={}",
+            "CloudScalpingWorker started | mode={} symbols={} tf={} poll={}s dry_run={}",
             self.mode,
             self.symbols,
             self.timeframe,
+            self.poll_interval,
             self.settings.cloud_dry_run,
         )
+        # Initial high-impact news sync for Exness/Headway HMR protection
+        await asyncio.to_thread(self.state.calendar.get_events, True)
+
         while not self._stop_event.is_set():
             for sym in self.symbols:
                 if self._stop_event.is_set():

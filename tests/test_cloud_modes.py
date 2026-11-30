@@ -140,6 +140,7 @@ async def test_cloud_worker_metaapi_and_signal_only_modes(tmp_path: Path):
         scalping_journal_db=tmp_path / "cloud_sig.db",
     )
     state_sig = BridgeState(settings_sig)
+    state_sig.strategy_cfg.risk.enforce_session_filter = False
     mock_free = FreeMarketFeedClient(twelvedata_api_key="fake_td_key")
     mock_free.fetch_candles_and_quote = AsyncMock(
         return_value=(df.iloc[-220:], last_close, round(last_close + 0.08, 2))
